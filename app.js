@@ -124,7 +124,7 @@
       state.unit = me.unit || "kg";
       localStorage.setItem(UNIT_KEY, state.unit);
       tokenInput.value = "";
-      await enterWorkoutsView();
+      await enterHome();
     } catch (e) {
       tokenError.textContent = "Couldn't connect: " + e.message;
       tokenError.hidden = false;
@@ -724,20 +724,28 @@
 
   // ---------------- Boot ----------------
 
+  // The Progress dashboard (dashboard.js) is the home screen; the workout
+  // list hangs off it.
+  function enterHome() {
+    return window.GMCoach.enterProgressView();
+  }
+
   async function boot() {
     if (!state.token) {
       showView("token");
       return;
     }
     try {
-      await enterWorkoutsView();
+      await enterHome();
     } catch (e) {
       showView("token");
     }
   }
 
-  // Shared with dashboard.js, which renders the Progress view.
+  // Shared with dashboard.js, which renders the Progress view and registers
+  // enterProgressView here.
   window.GMCoach = { api, showView, toast, escapeHtml, isAuthError, requireNewToken, enterWorkoutsView };
 
-  boot();
+  // dashboard.js loads after this file; boot once both have run.
+  document.addEventListener("DOMContentLoaded", boot);
 })();

@@ -1134,7 +1134,8 @@
     }
   }
 
-  document.getElementById("btn-progress").addEventListener("click", enterProgressView);
-  document.getElementById("btn-progress-back").addEventListener("click", () => enterWorkoutsView());
+  window.GMCoach.enterProgressView = enterProgressView;
+  document.getElementById("btn-workouts").addEventListener("click", () => enterWorkoutsView());
+  document.getElementById("btn-workouts-back").addEventListener("click", enterProgressView);
   document.getElementById("btn-progress-refresh").addEventListener("click", enterProgressView);
 })();

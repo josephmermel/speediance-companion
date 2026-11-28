@@ -802,3 +802,17 @@ button {
 .ex-stat { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .stat-tag { display: inline-block; min-width: 46px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); opacity: 0.8; }
 .ex-stat .half { font-size: 9px; font-weight: 700; padding: 0 3px; border-radius: 3px; border: 1px solid var(--border); margin-left: -1px; }
+
+/* Text button in a topbar (Progress -> Workouts) */
+.chip-btn {
+  height: 42px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.chip-btn:active { background: var(--bg-elev-2); }

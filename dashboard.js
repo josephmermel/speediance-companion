@@ -881,24 +881,17 @@
         const retired = !el || el.index < n - 1;
         const open = dash.openExercises.has(ex.groupId);
         const prev = el ? lastValue(ex.series.slice(0, el.index)) : null;
-        let delta = "";
-        if (el && prev) {
-          const d = el.value - prev.value;
-          const cls = trendClass((d / prev.value) * 100);
-          delta =
-            Math.round(d) === 0
-              ? `<span class="trend-delta trend-flat">± 0</span>`
-              : `<span class="trend-delta trend-${cls}">${d > 0 ? "▲ +" : "▼ "}${fmtVol(d)}</span>`;
-        }
+        const delta = el && prev ? deltaBadge(el.value, prev.value, fmtVol) : "";
         return `<div class="ex-row${retired ? " ex-retired" : ""}${open ? " open" : ""}">
           <button class="ex-row-head" data-ex="${ex.groupId}">
             <span class="ex-row-main">
               <span class="ex-row-name">${ex.strSlot != null ? `<i class="key-dot s${ex.strSlot + 1}"></i>` : ""}${escapeHtml(ex.name)}</span>
-              <span class="ex-row-meta">${
+              ${
                 retired
-                  ? `Not in latest program${el ? " · last " + shortDate(dash.programs[el.index].days[1]) : ""}`
-                  : `${fmtVol(el.value)} ${dash.unit} ${delta}`
-              }</span>
+                  ? `<span class="ex-row-meta">Not in latest program${el ? " · last " + shortDate(dash.programs[el.index].days[1]) : ""}</span>`
+                  : ""
+              }
+              ${el ? `<span class="ex-row-meta ex-stat"><span class="stat-tag">Volume</span>${fmtVol(el.value)} ${dash.unit} ${delta}</span>` : ""}
               ${strengthMeta(ex)}
             </span>
             ${sparkline(ex.series)}
@@ -925,16 +918,29 @@
 
   // Second meta line on an exercise row: latest estimated 1RM per side and
   // its change since the exercise first appeared.
+  // Second stat line on an exercise row, laid out like the volume line:
+  // latest estimated 1RM per side and its change since the previous program
+  // the exercise was done in.
   function strengthMeta(ex) {
     const lv = ex.e1rm ? lastValue(ex.e1rm) : null;
     if (!lv) return "";
-    const first = ex.e1rm.find((v) => v);
-    const ch = (lv.value / first - 1) * 100;
+    const prev = lastValue(ex.e1rm.slice(0, lv.index));
     const half =
       ex.perSide === 0.5
-        ? ` <span class="half" title="Bar, rope or belt: the logged load is shared by both sides, so it is halved">½ load</span>`
+        ? `<span class="half" title="Bar, rope or belt: the logged load is shared by both sides, so it is halved">½</span>`
         : "";
-    return `<span class="ex-row-meta ex-row-str">1RM ${fmtWeight(lv.value)} ${dash.unit}/side${half} · <span class="trend-${trendClass(ch)}" title="Change since this exercise first appeared">${fmtPct(ch)}</span></span>`;
+    return `<span class="ex-row-meta ex-stat"><span class="stat-tag">1RM</span>${fmtWeight(lv.value)} ${dash.unit}/side${half} ${
+      prev ? deltaBadge(lv.value, prev.value, fmtWeight) : ""
+    }</span>`;
+  }
+
+  // Change since the previous program: ▲/▼ with the difference, coloured
+  // like every other trend; "± 0" when it didn't move.
+  function deltaBadge(cur, prev, fmt) {
+    const d = cur - prev;
+    if (fmt(Math.abs(d)) === fmt(0)) return `<span class="trend-delta trend-flat">± 0</span>`;
+    const cls = trendClass((d / prev) * 100);
+    return `<span class="trend-delta trend-${cls}" title="Change since the previous program">${d > 0 ? "▲ +" : "▼ −"}${fmt(Math.abs(d))}</span>`;
   }
 
   function renderStrength(m) {
@@ -946,7 +952,6 @@
         <h3 class="dash-h3">Strength <span class="dash-h3-sub">est. 1RM, % since start</span></h3>
         ${trendPill(g)}
       </div>
-      <div class="lc-legend"><span><i class="lg-dash"></i>Combined trend</span><span><i class="key-dot s1"></i><i class="key-dot s2"></i>Exercises (rows below: latest 1RM, change since first)</span></div>
       ${chart}
     </div>`;
   }

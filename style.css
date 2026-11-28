@@ -796,7 +796,9 @@ button {
 .key-dot.s3 { background: var(--ex-3); }
 .key-dot.s4 { background: var(--ex-4); }
 .key-dot.s5 { background: var(--ex-5); }
-.ex-row-str { font-variant-numeric: tabular-nums; }
-.ex-row-str .half { font-size: 10px; opacity: 0.85; }
 .lc-axis { fill: var(--text-dim); font-size: 10px; font-variant-numeric: tabular-nums; }
 .lc-legend .key-dot { margin-right: 2px; width: 8px; height: 8px; }
+/* Exercise row stats: "Volume" and "1RM" lines share one layout */
+.ex-stat { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stat-tag { display: inline-block; min-width: 46px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); opacity: 0.8; }
+.ex-stat .half { font-size: 9px; font-weight: 700; padding: 0 3px; border-radius: 3px; border: 1px solid var(--border); margin-left: -1px; }

@@ -91,7 +91,7 @@
   }
 
   function emptyStore() {
-    return { account: accountKey(), unit: "kg", sessions: null, muscleOf: {}, vol: {}, maxW: {}, checked: {} };
+    return { account: accountKey(), unit: "kg", sessions: null, muscleOf: {}, uniOf: {}, vol: {}, maxW: {}, checked: {} };
   }
 
   function loadStore() {
@@ -104,6 +104,9 @@
           st.maxW = {};
           st.checked = {};
         }
+        // Caches saved before strength tracking: exercise info is re-fetched
+        // once to learn which movements are single-arm/leg.
+        if (!st.uniOf) st.uniOf = {};
         return st;
       }
     } catch (_) {
@@ -125,6 +128,24 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
+  // Per-session strength numbers from the set log:
+  // - e1rm: the best estimated one-rep max of any set, by the Epley formula
+  //   weight x (1 + reps / 30). Speediance's own oneRepMax is missing for
+  //   many sessions and often isn't recomputed after a load increase, while
+  //   this responds to both more weight and more reps at the same weight.
+  // - wr: sum of weight x reps, compared with Speediance's volume to tell
+  //   whether the logged weight is per handle or for the whole bar.
+  function setStats(setLog) {
+    let e1rm = null;
+    let wr = 0;
+    for (const set of setLog || []) {
+      if (!(set.weight > 0) || !(set.reps > 0)) continue;
+      e1rm = Math.max(e1rm || 0, set.weight * (1 + set.reps / 30));
+      wr += set.weight * set.reps;
+    }
+    return { e1rm, wr };
+  }
+
   // Fetches whatever the store is missing and returns the updated store.
   async function sync(st, onProgress) {
     const sessionsData = await apiRetry(`/sessions?from=${SPLIT_START}&includeExercises=true`);
@@ -133,7 +154,9 @@
       .filter((s) => s.detailType === "template" || s.detailType === "course")
       .map((s) => ({
         date: s.date,
-        exercises: (s.exercises || []).filter((e) => e.groupId != null).map((e) => ({ groupId: e.groupId, name: e.name })),
+        exercises: (s.exercises || [])
+          .filter((e) => e.groupId != null)
+          .map((e) => ({ groupId: e.groupId, name: e.name, ...setStats(e.setLog) })),
       }));
 
     const daysOf = new Map(); // groupId -> Set of days performed
@@ -146,15 +169,16 @@
     const today = todayStr();
     const todo = [...daysOf.entries()].filter(([gid, days]) => {
       const checked = new Set(st.checked[gid] || []);
-      return !(gid in st.muscleOf) || [...days].some((d) => d === today || !checked.has(d));
+      return !(gid in st.muscleOf) || !(gid in st.uniOf) || [...days].some((d) => d === today || !checked.has(d));
     });
 
     let done = 0;
     if (onProgress) onProgress(done, todo.length);
     await mapLimit(todo, FETCH_CONCURRENCY, async ([gid, days]) => {
-      if (!(gid in st.muscleOf)) {
+      if (!(gid in st.muscleOf) || !(gid in st.uniOf)) {
         const c = await apiRetry(`/exercises/${gid}`);
         st.muscleOf[gid] = c.muscle || (c.muscles && c.muscles[0]) || "Other";
+        st.uniOf[gid] = !!c.unilateral;
       }
       const checked = new Set(st.checked[gid] || []);
       if ([...days].some((d) => d === today || !checked.has(d))) {
@@ -201,9 +225,10 @@
       if (!programOfDay.has(s.date)) continue;
       for (const e of s.exercises) {
         if (!exercises.has(e.groupId)) {
-          exercises.set(e.groupId, { groupId: e.groupId, name: e.name || `#${e.groupId}`, days: new Set() });
+          exercises.set(e.groupId, { groupId: e.groupId, name: e.name || `#${e.groupId}`, days: new Set(), sets: {} });
         }
         exercises.get(e.groupId).days.add(s.date);
+        exercises.get(e.groupId).sets[s.date] = e;
       }
     }
 
@@ -216,10 +241,14 @@
       const maxW = (st.maxW && st.maxW[ex.groupId]) || {};
       ex.series = programs.map(() => null);
       ex.maxWeight = programs.map(() => null); // heaviest load in the program
+      ex.e1rm = programs.map(() => null); // best estimated 1RM, per side
+      ex.perSide = perSideFactor(ex, vol, st);
       for (const d of ex.days) {
         const idx = programOfDay.get(d);
         if (vol[d] != null) ex.series[idx] = (ex.series[idx] || 0) + vol[d];
         if (maxW[d] != null) ex.maxWeight[idx] = Math.max(ex.maxWeight[idx] || 0, maxW[d]);
+        const e1 = ex.sets[d] && ex.sets[d].e1rm;
+        if (e1) ex.e1rm[idx] = Math.max(ex.e1rm[idx] || 0, e1 * ex.perSide);
       }
     }
 
@@ -234,10 +263,61 @@
         const vals = m.exercises.map((ex) => ex.series[i]).filter((v) => v != null);
         return vals.length ? vals.reduce((a, b) => a + b, 0) : null;
       });
+      m.strength = strengthIndex(m.exercises, programs.length);
     }
 
     dash.programs = programs;
     dash.muscles = [...muscles.values()];
+  }
+
+  // Converts an exercise's logged weight to weight per side. Dual-handle
+  // movements already log the weight of one handle (Speediance's volume is
+  // then 2 x weight x reps), and single-arm/leg movements log one side. A
+  // bar, rope or belt logs the whole load shared by both sides, so it's halved.
+  function perSideFactor(ex, vol, st) {
+    let ratio = null;
+    for (const d of ex.days) {
+      const s = ex.sets[d];
+      if (s && s.wr > 0 && vol[d] > 0) {
+        ratio = vol[d] / s.wr;
+        break;
+      }
+    }
+    if (st.uniOf[ex.groupId]) return 1;
+    if (ratio != null) return ratio > 1.5 ? 1 : 0.5;
+    return 1;
+  }
+
+  // Chain-linked strength index for a muscle group. Between consecutive
+  // programs, each exercise done in both contributes its change in estimated
+  // 1RM (as a log ratio); the group's step is the average of those, and the
+  // steps are chained. Working in ratios puts a 20 kg raise and a 70 kg
+  // deadlift on equal footing, and an exercise swapped in or out just joins
+  // or leaves the average instead of making the line jump.
+  // Returns cumulative log levels (null before the first data point) and,
+  // per exercise, its own line anchored to the index where it first appears.
+  function strengthIndex(exercises, n) {
+    const level = new Array(n).fill(null);
+    let cur = null;
+    for (let i = 0; i < n; i++) {
+      const present = exercises.filter((ex) => ex.e1rm[i]);
+      if (!present.length) continue;
+      if (cur == null) cur = 0;
+      else {
+        const steps = present.filter((ex) => i > 0 && ex.e1rm[i - 1]).map((ex) => Math.log(ex.e1rm[i] / ex.e1rm[i - 1]));
+        if (steps.length) cur += steps.reduce((a, b) => a + b, 0) / steps.length;
+      }
+      level[i] = cur;
+    }
+    const lines = exercises
+      .map((ex) => {
+        const first = ex.e1rm.findIndex((v) => v);
+        if (first < 0) return null;
+        const anchor = level[first] || 0;
+        return { ex, level: ex.e1rm.map((v) => (v ? anchor + Math.log(v / ex.e1rm[first]) : null)) };
+      })
+      .filter(Boolean);
+    return { level, lines };
   }
 
   // ---------------- Metrics ----------------
@@ -503,6 +583,108 @@
     </svg>`;
   }
 
+  // Strength chart for a muscle group: the chained index as a bold line,
+  // each exercise as a faint line around it, all as "% since start" on one
+  // axis (0% = the first program). Points share x positions with the volume
+  // chart above so the two read as one timeline.
+  function strengthChart(m) {
+    const { level, lines } = m.strength;
+    const pct = (L) => (L == null ? null : (Math.exp(L) - 1) * 100);
+    const combined = level.map(pct);
+    const vals = combined.filter((v) => v != null);
+    if (vals.length < 2) return "";
+    const exLines = lines.map((l) => ({ ...l, pct: l.level.map(pct) }));
+
+    const w = Math.max(240, chartWidth());
+    const height = 150;
+    const padL = 6;
+    const padR = 6;
+    const plotTop = 22;
+    const plotBot = height - 22;
+    const all = [0, ...vals, ...exLines.flatMap((l) => l.pct.filter((v) => v != null))];
+    let lo = Math.min(...all);
+    let hi = Math.max(...all);
+    const span = hi - lo || 10;
+    lo -= span * 0.1;
+    hi += span * 0.14;
+    const y = (v) => plotTop + (1 - (v - lo) / (hi - lo)) * (plotBot - plotTop);
+    const n = combined.length;
+    const x = (i) => (n === 1 ? w / 2 : padL + 10 + (i * (w - padL - padR - 20)) / (n - 1));
+    const key = "s:" + m.name;
+    const showVals = dash.showValues.has(key);
+
+    function pathFor(values) {
+      let d = "";
+      let pen = false;
+      values.forEach((v, i) => {
+        if (v == null) {
+          pen = false;
+          return;
+        }
+        d += `${pen ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`;
+        pen = true;
+      });
+      return d;
+    }
+
+    const exPaths = exLines
+      .map(
+        (l) => `<path class="lc-str-ex" data-ex="${l.ex.groupId}" d="${pathFor(l.pct)}"><title>${escapeHtml(l.ex.name)}</title></path>`
+      )
+      .join("");
+    const last = lastValue(combined);
+    const dots = combined
+      .map((v, i) => {
+        if (v == null) return "";
+        const isLast = last && i === last.index;
+        const parts = exLines
+          .filter((l) => l.ex.e1rm[i])
+          .map((l) => `${l.ex.name}: ${fmtWeight(l.ex.e1rm[i])} ${dash.unit}`)
+          .join("\n");
+        // The latest label is right-aligned so it isn't clipped at the edge.
+        const anchor = isLast && x(i) > w - 30 ? ` style="text-anchor:end"` : "";
+        const label =
+          showVals || isLast
+            ? `<text class="lc-val" x="${isLast && anchor ? x(i) + 4 : x(i)}" y="${y(v) - 9 < plotTop - 8 ? y(v) + 16 : y(v) - 9}"${anchor}>${fmtPct(v)}</text>`
+            : "";
+        return `<g><title>${programLabel(dash.programs[i])}: ${fmtPct(v)} since start\nEst. 1RM per side:\n${escapeHtml(parts)}</title>
+          <circle class="lc-hit" cx="${x(i)}" cy="${y(v)}" r="14" />
+          ${isLast || showVals ? `<circle class="lc-str-dot" cx="${x(i)}" cy="${y(v)}" r="${isLast ? 4.5 : 2.5}" />` : ""}${label}</g>`;
+      })
+      .join("");
+    const step = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(w / 46))));
+    const xLabels = dash.programs
+      .map((p, i) => ((n - 1 - i) % step !== 0 ? "" : `<text class="lc-x" x="${x(i)}" y="${height - 6}">${shortDate(p.days[1])}</text>`))
+      .join("");
+
+    // Under the chart: each exercise's latest estimated 1RM per side and its
+    // change since it first appeared. Hovering a row picks out its line.
+    const rows = exLines
+      .map((l) => {
+        const lv = lastValue(l.ex.e1rm);
+        const first = l.ex.e1rm.find((v) => v);
+        if (!lv) return "";
+        const ch = (lv.value / first - 1) * 100;
+        const retired = lv.index < n - 1;
+        return `<div class="str-row${retired ? " ex-retired" : ""}" data-ex="${l.ex.groupId}">
+          <span class="str-name">${escapeHtml(l.ex.name)}</span>
+          <span class="str-kg">${fmtWeight(lv.value)} ${dash.unit}${l.ex.perSide === 0.5 ? `<small title="Bar, rope or belt: the logged load is shared by both sides, so it is halved"> ½ load</small>` : ""}</span>
+          <span class="str-ch trend-${trendClass(ch)}">${fmtPct(ch)}</span>
+        </div>`;
+      })
+      .join("");
+
+    return `<svg class="line-chart str-chart" data-key="${key}" width="${w}" height="${height}" viewBox="0 0 ${w} ${height}" role="img">
+        <line class="lc-zero" x1="0" y1="${y(0)}" x2="${w}" y2="${y(0)}" />
+        <text class="lc-axis" x="${w - 2}" y="${y(0) - 4}" text-anchor="end">start</text>
+        ${exPaths}<path class="lc-str" d="${pathFor(combined)}" />${dots}${xLabels}
+      </svg>
+      <div class="str-table">
+        <div class="str-row str-head"><span>Est. 1RM per side, latest</span><span></span><span>since first</span></div>
+        ${rows}
+      </div>`;
+  }
+
   // Inner width of a dashboard card, so charts fit the card (capped at
   // 640px wide on desktop) rather than the whole page.
   function chartWidth() {
@@ -749,8 +931,22 @@
         ${trendPill(g)}
       </div>
       ${lineChart({ series: m.series, key: "m:" + m.name })}
+      ${renderStrength(m)}
       <div class="ex-list">${exRows}</div>
     </section>`;
+  }
+
+  function renderStrength(m) {
+    const chart = strengthChart(m);
+    if (!chart) return "";
+    const g = growth(m.strength.level.map((L) => (L == null ? null : Math.exp(L))));
+    return `<div class="str-block">
+      <div class="muscle-head str-head-row">
+        <h3 class="dash-h3">Strength <span class="dash-h3-sub">est. 1RM, combined</span></h3>
+        ${trendPill(g)}
+      </div>
+      ${chart}
+    </div>`;
   }
 
   function cssId(s) {
@@ -804,6 +1000,15 @@
     const poly = e.target.closest(".bm-trained");
     if (poly) showTip(poly, e.clientX, e.clientY);
     else if (tipFor) hideTip();
+  });
+  body.addEventListener("pointerover", (e) => {
+    const row = e.target.closest(".str-row[data-ex]");
+    body.querySelectorAll(".lc-str-ex.hl").forEach((el) => el.classList.remove("hl"));
+    if (row) {
+      const block = row.closest(".str-block");
+      const path = block && block.querySelector(`.lc-str-ex[data-ex="${row.dataset.ex}"]`);
+      if (path) path.classList.add("hl");
+    }
   });
   body.addEventListener("pointerleave", (e) => {
     // Touch fires pointerleave on every lift; only a mouse really leaves.

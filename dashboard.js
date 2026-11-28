@@ -8,6 +8,7 @@
   const WINDOW_KEY = "gmcoach_momentum_window";
   const RECENT_WINDOW = 4; // programs used by the "Last 4" momentum view
   const FETCH_CONCURRENCY = 6;
+  const STRENGTH_COLORS = 5; // --ex-1 .. --ex-5 in style.css
 
   const { api, showView, toast, escapeHtml, isAuthError, requireNewToken, enterWorkoutsView } = window.GMCoach;
 
@@ -317,6 +318,11 @@
         return { ex, level: ex.e1rm.map((v) => (v ? anchor + Math.log(v / ex.e1rm[first]) : null)) };
       })
       .filter(Boolean);
+    // Colour follows the exercise (first-seen order), never its rank. Past
+    // the five muted colours an exercise stays neutral grey.
+    lines.forEach((l, k) => {
+      l.ex.strSlot = k < STRENGTH_COLORS ? k : null;
+    });
     return { level, lines };
   }
 
@@ -629,7 +635,8 @@
 
     const exPaths = exLines
       .map(
-        (l) => `<path class="lc-str-ex" data-ex="${l.ex.groupId}" d="${pathFor(l.pct)}"><title>${escapeHtml(l.ex.name)}</title></path>`
+        (l) =>
+          `<path class="lc-str-ex${l.ex.strSlot == null ? "" : " s" + (l.ex.strSlot + 1)}" data-ex="${l.ex.groupId}" d="${pathFor(l.pct)}"><title>${escapeHtml(l.ex.name)}</title></path>`
       )
       .join("");
     const last = lastValue(combined);
@@ -649,7 +656,7 @@
             : "";
         return `<g><title>${programLabel(dash.programs[i])}: ${fmtPct(v)} since start\nEst. 1RM per side:\n${escapeHtml(parts)}</title>
           <circle class="lc-hit" cx="${x(i)}" cy="${y(v)}" r="14" />
-          ${isLast || showVals ? `<circle class="lc-str-dot" cx="${x(i)}" cy="${y(v)}" r="${isLast ? 4.5 : 2.5}" />` : ""}${label}</g>`;
+          ${isLast || showVals ? `<circle class="lc-str-dot" cx="${x(i)}" cy="${y(v)}" r="${isLast ? 3.5 : 2.5}" />` : ""}${label}</g>`;
       })
       .join("");
     const step = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(w / 46))));
@@ -657,32 +664,11 @@
       .map((p, i) => ((n - 1 - i) % step !== 0 ? "" : `<text class="lc-x" x="${x(i)}" y="${height - 6}">${shortDate(p.days[1])}</text>`))
       .join("");
 
-    // Under the chart: each exercise's latest estimated 1RM per side and its
-    // change since it first appeared. Hovering a row picks out its line.
-    const rows = exLines
-      .map((l) => {
-        const lv = lastValue(l.ex.e1rm);
-        const first = l.ex.e1rm.find((v) => v);
-        if (!lv) return "";
-        const ch = (lv.value / first - 1) * 100;
-        const retired = lv.index < n - 1;
-        return `<div class="str-row${retired ? " ex-retired" : ""}" data-ex="${l.ex.groupId}">
-          <span class="str-name">${escapeHtml(l.ex.name)}</span>
-          <span class="str-kg">${fmtWeight(lv.value)} ${dash.unit}${l.ex.perSide === 0.5 ? `<small title="Bar, rope or belt: the logged load is shared by both sides, so it is halved"> ½ load</small>` : ""}</span>
-          <span class="str-ch trend-${trendClass(ch)}">${fmtPct(ch)}</span>
-        </div>`;
-      })
-      .join("");
-
     return `<svg class="line-chart str-chart" data-key="${key}" width="${w}" height="${height}" viewBox="0 0 ${w} ${height}" role="img">
         <line class="lc-zero" x1="0" y1="${y(0)}" x2="${w}" y2="${y(0)}" />
         <text class="lc-axis" x="${w - 2}" y="${y(0) - 4}" text-anchor="end">start</text>
         ${exPaths}<path class="lc-str" d="${pathFor(combined)}" />${dots}${xLabels}
-      </svg>
-      <div class="str-table">
-        <div class="str-row str-head"><span>Est. 1RM per side, latest</span><span></span><span>since first</span></div>
-        ${rows}
-      </div>`;
+      </svg>`;
   }
 
   // Inner width of a dashboard card, so charts fit the card (capped at
@@ -907,12 +893,13 @@
         return `<div class="ex-row${retired ? " ex-retired" : ""}${open ? " open" : ""}">
           <button class="ex-row-head" data-ex="${ex.groupId}">
             <span class="ex-row-main">
-              <span class="ex-row-name">${escapeHtml(ex.name)}</span>
+              <span class="ex-row-name">${ex.strSlot != null ? `<i class="key-dot s${ex.strSlot + 1}"></i>` : ""}${escapeHtml(ex.name)}</span>
               <span class="ex-row-meta">${
                 retired
                   ? `Not in latest program${el ? " · last " + shortDate(dash.programs[el.index].days[1]) : ""}`
                   : `${fmtVol(el.value)} ${dash.unit} ${delta}`
               }</span>
+              ${strengthMeta(ex)}
             </span>
             ${sparkline(ex.series)}
             ${retired ? `<span class="trend-pill flat">retired</span>` : trendPill(eg, "")}
@@ -936,15 +923,30 @@
     </section>`;
   }
 
+  // Second meta line on an exercise row: latest estimated 1RM per side and
+  // its change since the exercise first appeared.
+  function strengthMeta(ex) {
+    const lv = ex.e1rm ? lastValue(ex.e1rm) : null;
+    if (!lv) return "";
+    const first = ex.e1rm.find((v) => v);
+    const ch = (lv.value / first - 1) * 100;
+    const half =
+      ex.perSide === 0.5
+        ? ` <span class="half" title="Bar, rope or belt: the logged load is shared by both sides, so it is halved">½ load</span>`
+        : "";
+    return `<span class="ex-row-meta ex-row-str">1RM ${fmtWeight(lv.value)} ${dash.unit}/side${half} · <span class="trend-${trendClass(ch)}" title="Change since this exercise first appeared">${fmtPct(ch)}</span></span>`;
+  }
+
   function renderStrength(m) {
     const chart = strengthChart(m);
     if (!chart) return "";
     const g = growth(m.strength.level.map((L) => (L == null ? null : Math.exp(L))));
     return `<div class="str-block">
       <div class="muscle-head str-head-row">
-        <h3 class="dash-h3">Strength <span class="dash-h3-sub">est. 1RM, combined</span></h3>
+        <h3 class="dash-h3">Strength <span class="dash-h3-sub">est. 1RM, % since start</span></h3>
         ${trendPill(g)}
       </div>
+      <div class="lc-legend"><span><i class="lg-dash"></i>Combined trend</span><span><i class="key-dot s1"></i><i class="key-dot s2"></i>Exercises (rows below: latest 1RM, change since first)</span></div>
       ${chart}
     </div>`;
   }
@@ -1002,12 +1004,17 @@
     else if (tipFor) hideTip();
   });
   body.addEventListener("pointerover", (e) => {
-    const row = e.target.closest(".str-row[data-ex]");
+    if (e.pointerType !== "mouse") return;
+    const row = e.target.closest(".ex-row-head");
     body.querySelectorAll(".lc-str-ex.hl").forEach((el) => el.classList.remove("hl"));
+    body.querySelectorAll(".str-chart.focus").forEach((el) => el.classList.remove("focus"));
     if (row) {
-      const block = row.closest(".str-block");
-      const path = block && block.querySelector(`.lc-str-ex[data-ex="${row.dataset.ex}"]`);
-      if (path) path.classList.add("hl");
+      const card = row.closest(".muscle-card");
+      const path = card && card.querySelector(`.lc-str-ex[data-ex="${row.dataset.ex}"]`);
+      if (path) {
+        path.classList.add("hl");
+        path.closest(".str-chart").classList.add("focus");
+      }
     }
   });
   body.addEventListener("pointerleave", (e) => {
